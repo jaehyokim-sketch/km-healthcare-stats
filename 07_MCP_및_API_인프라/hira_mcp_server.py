@@ -2,6 +2,7 @@ import os
 import sys
 import requests
 import json
+import time
 import urllib.parse
 from mcp.server.fastmcp import FastMCP
 
@@ -28,6 +29,28 @@ def _env_seconds(name, default):
 # (연결, 응답) 대기 시간(초). HIRA 응답이 5~19초 걸리는 일이 있어 응답 대기를 45초로 둔다(2026-12-23 실측).
 # 환경변수 HIRA_CONNECT_TIMEOUT·HIRA_READ_TIMEOUT으로 바꿀 수 있다.
 HIRA_TIMEOUT = (_env_seconds("HIRA_CONNECT_TIMEOUT", 10.0), _env_seconds("HIRA_READ_TIMEOUT", 45.0))
+
+
+def _as_dict(value):
+    """HIRA는 결과가 없거나 오류일 때 body·items를 빈 문자열로 준다. dict가 아니면 빈 dict로 본다."""
+    return value if isinstance(value, dict) else {}
+
+
+def _hira_header(data):
+    """응답 header의 (resultCode, resultMsg). 코드는 '00'처럼 두 자리 문자열로 맞춘다."""
+    header = _as_dict(_as_dict(_as_dict(data).get("response")).get("header"))
+    code = str(header.get("resultCode", "")).strip()
+    if code.isdigit():
+        code = code.zfill(2)
+    return code, str(header.get("resultMsg", "")).strip()
+
+
+def _item_list(body):
+    """body.items.item을 항상 list[dict]로 돌려준다(1건이면 dict, 0건이면 빈 문자열로 오는 경우 처리)."""
+    item = _as_dict(_as_dict(body).get("items")).get("item", [])
+    if isinstance(item, dict):
+        item = [item]
+    return [i for i in item if isinstance(i, dict)] if isinstance(item, list) else []
 
 def _interactive():
     """키 입력을 받을 수 있는 실제 콘솔(터미널)에서 실행 중인지. 파이프·NUL·MCP 표준입출력이면 False."""
@@ -86,60 +109,55 @@ def search_hira_disease_info(
     :return: 상병코드(sickCd), 질병명(sickNm), 영문 질병명(sickEngNm) 목록 JSON
     """
     api_key = _get_api_key()
-    
-    max_pages = 10 if (sickNm or sickCd) else 1
-    matched_items = []
-    total_count = 0
+    sickCd = sickCd.strip()
+    sickNm = sickNm.strip()
 
-    for p in range(pageNo, pageNo + max_pages):
-        url = f"{HIRA_DISEASE_ENDPOINT}?serviceKey={api_key}&sickType={sickType}&medTp={medTp}&pageNo={p}&numOfRows={numOfRows}&_type=json"
-        
+    # API 자체 검색(diseaseType + searchText)을 쓴다. 검색어 없이 전체 목록을 부르면
+    # HIRA 서버가 resultCode 99와 빈 문자열 body를 돌려준다(2026-12-23 실측).
+    params = {"sickType": sickType, "medTp": medTp, "pageNo": pageNo, "numOfRows": numOfRows, "_type": "json"}
+    if sickCd:
+        params.update(diseaseType="SICK_CD", searchText=sickCd)
+    elif sickNm:
+        params.update(diseaseType="SICK_NM", searchText=sickNm)
+
+    # resultCode 99(HIRA 서버 DB 연결 풀 부족)는 일시 장애라 잠시 뒤 최대 2번 다시 묻는다(2026-12-23 실측).
+    for attempt in range(3):
         try:
-            res = requests.get(url, timeout=HIRA_TIMEOUT)
+            # 인증키는 발급받은 형태 그대로 URL에 붙인다(Encoding 키를 params로 넘기면 이중 인코딩된다).
+            res = requests.get(f"{HIRA_DISEASE_ENDPOINT}?serviceKey={api_key}", params=params, timeout=HIRA_TIMEOUT)
             res.raise_for_status()
             data = res.json()
-            
-            body = data.get("response", {}).get("body", {})
-            total_count = body.get("totalCount", total_count)
-            items = body.get("items", {})
-            
-            if not items:
-                break
-                
-            item_list = items.get("item", [])
-            if isinstance(item_list, dict):
-                item_list = [item_list]
-
-            for item in item_list:
-                cd = str(item.get("sickCd", ""))
-                nm = str(item.get("sickNm", ""))
-                eng = str(item.get("sickEngNm", ""))
-                
-                match_cd = not sickCd or sickCd.upper() in cd.upper()
-                match_nm = not sickNm or sickNm in nm or sickNm.lower() in eng.lower()
-                
-                if match_cd and match_nm:
-                    matched_items.append({
-                        "sickCd": cd,
-                        "sickNm": nm,
-                        "sickEngNm": eng
-                    })
-                    
-            if not (sickNm or sickCd) or len(matched_items) >= 50:
-                break
-                
         except Exception as e:
-            return json.dumps({
-                "success": False,
-                "error": f"API 호출 오류: {str(e)}"
-            }, ensure_ascii=False, indent=2)
+            return json.dumps({"success": False, "error": f"API 호출 오류: {str(e)}"}, ensure_ascii=False, indent=2)
+        code, msg = _hira_header(data)
+        if code != "99" or attempt == 2:
+            break
+        time.sleep(2 * (attempt + 1))
+
+    if code != "00":
+        return json.dumps({
+            "success": False,
+            "error": f"HIRA 오류 resultCode={code}: {msg}",
+            "hint": "" if (sickCd or sickNm) else "sickCd 또는 sickNm 검색어를 넣어 다시 조회하세요.",
+        }, ensure_ascii=False, indent=2)
+
+    body = _as_dict(data.get("response", {}).get("body"))
+    items = []
+    for item in _item_list(body):
+        cd = str(item.get("sickCd", ""))
+        nm = str(item.get("sickNm", ""))
+        eng = str(item.get("sickEngNm", ""))
+        # 코드와 이름을 함께 준 경우 이름은 받은 결과 안에서 거른다.
+        if sickCd and sickNm and not (sickNm in nm or sickNm.lower() in eng.lower()):
+            continue
+        items.append({"sickCd": cd, "sickNm": nm, "sickEngNm": eng})
 
     return json.dumps({
         "success": True,
         "pageNo": pageNo,
         "numOfRows": numOfRows,
-        "totalCount": len(matched_items) if (sickNm or sickCd) else total_count,
-        "items": matched_items
+        "totalCount": len(items) if (sickCd and sickNm) else body.get("totalCount", len(items)),
+        "items": items
     }, ensure_ascii=False, indent=2)
 
 @mcp.tool()
@@ -385,17 +403,24 @@ def get_hira_non_payment_damt_info(
     try:
         res = requests.get(endpoint, params=params, timeout=HIRA_TIMEOUT)
         res.raise_for_status()
-        
+
         try:
             data = res.json()
-            return json.dumps(data, ensure_ascii=False, indent=2)
         except Exception:
             return json.dumps({
                 "success": True,
                 "status_code": res.status_code,
                 "raw_text": res.text
             }, ensure_ascii=False, indent=2)
-            
+        # 다른 도구와 같은 형식: success·resultCode를 앞에 두고 HIRA 원응답은 data에 담는다(2026-12-23).
+        code, msg = _hira_header(data)
+        return json.dumps({
+            "success": code == "00",
+            "resultCode": code,
+            "resultMsg": msg,
+            "data": data
+        }, ensure_ascii=False, indent=2)
+
     except Exception as e:
         return json.dumps({
             "success": False,
