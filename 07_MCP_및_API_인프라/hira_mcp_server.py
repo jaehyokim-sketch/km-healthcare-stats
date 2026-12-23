@@ -16,6 +16,19 @@ HIRA_ADSC_DAMT_ENDPOINT = "https://apis.data.go.kr/B551182/adscDamtDmdAdmInqServ
 HIRA_MDFEE_ENDPOINT = "https://apis.data.go.kr/B551182/mdfeeCrtrInfoService"
 HIRA_NON_PAYMENT_ENDPOINT = "https://apis.data.go.kr/B551182/nonPaymentDamtInfoService"
 
+
+def _env_seconds(name, default):
+    try:
+        value = float(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+# (연결, 응답) 대기 시간(초). HIRA 응답이 5~19초 걸리는 일이 있어 응답 대기를 45초로 둔다(2026-12-23 실측).
+# 환경변수 HIRA_CONNECT_TIMEOUT·HIRA_READ_TIMEOUT으로 바꿀 수 있다.
+HIRA_TIMEOUT = (_env_seconds("HIRA_CONNECT_TIMEOUT", 10.0), _env_seconds("HIRA_READ_TIMEOUT", 45.0))
+
 def _interactive():
     """키 입력을 받을 수 있는 실제 콘솔(터미널)에서 실행 중인지. 파이프·NUL·MCP 표준입출력이면 False."""
     try:
@@ -82,7 +95,7 @@ def search_hira_disease_info(
         url = f"{HIRA_DISEASE_ENDPOINT}?serviceKey={api_key}&sickType={sickType}&medTp={medTp}&pageNo={p}&numOfRows={numOfRows}&_type=json"
         
         try:
-            res = requests.get(url, timeout=10)
+            res = requests.get(url, timeout=HIRA_TIMEOUT)
             res.raise_for_status()
             data = res.json()
             
@@ -155,7 +168,7 @@ def get_hira_hospital_detail_info(
         url += f"&ykiho={ykiho}"
         
     try:
-        res = requests.get(url, timeout=10)
+        res = requests.get(url, timeout=HIRA_TIMEOUT)
         res.raise_for_status()
         data = res.json()
         
@@ -228,7 +241,7 @@ def get_hira_adsc_damt_info(
             pass
             
     try:
-        res = requests.get(endpoint, params=params, timeout=10)
+        res = requests.get(endpoint, params=params, timeout=HIRA_TIMEOUT)
         res.raise_for_status()
         
         try:
@@ -293,7 +306,7 @@ def get_hira_mdfee_crtr_info(
             pass
             
     try:
-        res = requests.get(endpoint, params=params, timeout=10)
+        res = requests.get(endpoint, params=params, timeout=HIRA_TIMEOUT)
         res.raise_for_status()
         
         try:
@@ -370,7 +383,7 @@ def get_hira_non_payment_damt_info(
             pass
             
     try:
-        res = requests.get(endpoint, params=params, timeout=10)
+        res = requests.get(endpoint, params=params, timeout=HIRA_TIMEOUT)
         res.raise_for_status()
         
         try:
