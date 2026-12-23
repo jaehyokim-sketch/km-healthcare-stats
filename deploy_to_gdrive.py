@@ -62,6 +62,14 @@ def is_rule_path(rel_path):
     return parts[0] in RULE_DIRS or (len(parts) == 1 and parts[0] in RULE_FILES)
 
 
+def in_ignored_dir(rel_dir):
+    """rel_dir 경로 중 어느 단계라도 IGNORE_DIRS(배포 제외 폴더 포함)이면 True.
+    prune은 os.walk(topdown=False)라 dirs[:] 필터가 듣지 않으므로 경로로 직접 걸러야 한다(2026-12-23)."""
+    if rel_dir in (".", ""):
+        return False
+    return any(p in IGNORE_DIRS for p in rel_dir.replace("\\", "/").split("/"))
+
+
 # Google Drive 정본 원칙(2026-10-26): Drive 쪽 파일이 로컬보다 새로우면(다른 PC나 Drive에서 고친 파일)
 # 덮어쓰지 않고 목록만 알린다. 로컬 판으로 바꾸려면 Drive 파일을 확인한 뒤 로컬 파일을 다시 저장하고 배포한다.
 NEWER_ON_DRIVE = []
@@ -166,8 +174,9 @@ def sync_to_gdrive(dry_run=False, prune=False):
     if prune:
         print("\nChecking for files to prune in Google Drive...")
         for root, dirs, files in os.walk(GDRIVE_DEST, topdown=False):
-            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
             rel_dir = os.path.relpath(root, GDRIVE_DEST)
+            if in_ignored_dir(rel_dir):
+                continue
             local_dir = os.path.join(LOCAL_REPO, rel_dir) if rel_dir != "." else LOCAL_REPO
 
             for f in files:
@@ -195,9 +204,8 @@ def sync_to_gdrive(dry_run=False, prune=False):
                             print(f"  [ERROR] Failed to delete file {rel_path}: {e}")
 
         for root, dirs, files in os.walk(GDRIVE_DEST, topdown=False):
-            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
             rel_dir = os.path.relpath(root, GDRIVE_DEST)
-            if rel_dir == "." or is_rule_path(rel_dir):
+            if rel_dir == "." or is_rule_path(rel_dir) or in_ignored_dir(rel_dir):
                 continue
             local_dir = os.path.join(LOCAL_REPO, rel_dir)
 
